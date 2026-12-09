@@ -12,6 +12,7 @@ import {
   Settings,
   ShoppingCart,
   Disc3,
+  Boxes,
   LogOut,
   UserCircle2,
 } from "lucide-react";
@@ -33,6 +34,7 @@ const OPERACION = [
   { href: "/ventas", label: "Ventas", icon: ShoppingCart },
   { href: "/juguetes", label: "Juguetes", icon: Package },
   { href: "/filamentos", label: "Filamentos", icon: Disc3 },
+  { href: "/produccion", label: "Producción", icon: Boxes },
 ];
 
 const NEGOCIO = [

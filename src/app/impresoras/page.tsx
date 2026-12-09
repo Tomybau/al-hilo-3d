@@ -7,11 +7,13 @@ import { PageHeader } from "@/components/page-header";
 import { SectionCard } from "@/components/section-card";
 import { EmptyState } from "@/components/empty-state";
 import { PartsSection } from "./parts-section";
+import { LiveSection, type LiveRow } from "./live-section";
+import { formatearEta, leerEstado, nombreEstado } from "@/server/fleet/live";
 
 export const dynamic = "force-dynamic";
 
 export default async function PrintersPage() {
-  const [printers, parts, allPrinters] = await Promise.all([
+  const [printers, parts, allPrinters, liveStates] = await Promise.all([
     prisma.printer.findMany({
       where: { status: { not: "RETIRED" } },
       orderBy: { name: "asc" },
@@ -31,7 +33,47 @@ export default async function PrintersPage() {
       orderBy: { name: "asc" },
       select: { id: true, name: true },
     }),
+    prisma.printerLiveState.findMany(),
   ]);
+
+  // Una impresora sin `fleetId` no esta asociada a ninguna maquina de la planta:
+  // se muestra igual, pero diciendo que falta vincularla.
+  const porFleetId = new Map(liveStates.map((s) => [s.fleetId, s]));
+  const ahora = new Date();
+  const liveRows: LiveRow[] = printers.map((p) => {
+    const guardado = p.fleetId ? porFleetId.get(p.fleetId) : undefined;
+    if (!guardado) {
+      return {
+        printerId: p.id,
+        nombre: p.name,
+        fleetId: p.fleetId,
+        estado: "Sin datos",
+        archivo: null,
+        progreso: null,
+        falta: null,
+        extrusor: null,
+        cama: null,
+        error: null,
+        sinDatos: true,
+        haceSegundos: null,
+      };
+    }
+    const vivo = leerEstado(guardado.fleetId, guardado.data, guardado.receivedAt, ahora);
+    return {
+      printerId: p.id,
+      nombre: p.name,
+      fleetId: p.fleetId,
+      estado: nombreEstado(vivo.printState, vivo.online),
+      archivo: vivo.filename,
+      progreso: vivo.progreso,
+      falta: formatearEta(vivo.etaSegundos),
+      extrusor: vivo.extrusor.temp,
+      cama: vivo.cama.temp,
+      error: vivo.error,
+      sinDatos: vivo.sinDatos,
+      haceSegundos: vivo.haceSegundos,
+    };
+  });
 
   const partsPlain = parts.map((p) => ({
     id: p.id,
@@ -54,6 +96,8 @@ export default async function PrintersPage() {
           </Button>
         }
       />
+
+      {printers.length > 0 ? <LiveSection rows={liveRows} /> : null}
 
       {printers.length === 0 ? (
         <EmptyState

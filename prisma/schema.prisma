@@ -10,7 +10,7 @@ datasource db {
 // -------------------- Config key-value --------------------
 
 model Setting {
-  key       String @id
+  key       String   @id
   value     String
   updatedAt DateTime @updatedAt
 }
@@ -34,13 +34,14 @@ model User {
   /// JSON.stringify y la serializacion hacia componentes cliente.
   telegramChatId String? @unique
 
-  filamentBatches   FilamentBatch[]
-  filamentOrders    FilamentOrder[]
-  toyPrices         ToyPrice[]
-  salesDays         SalesDay[]
-  transactions      Transaction[]
-  partMoves         PartMove[]
-  issues            Issue[]
+  filamentBatches FilamentBatch[]
+  filamentOrders  FilamentOrder[]
+  toyPrices       ToyPrice[]
+  salesDays       SalesDay[]
+  transactions    Transaction[]
+  partMoves       PartMove[]
+  issues          Issue[]
+  confirmedJobs   PrintJob[]
 }
 
 // -------------------- Lugares de venta --------------------
@@ -129,8 +130,10 @@ model Toy {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  prices    ToyPrice[]
-  saleLines SaleLine[]
+  prices        ToyPrice[]
+  saleLines     SaleLine[]
+  printJobs     PrintJob[]
+  gcodeMappings GcodeMapping[]
 
   @@index([category])
 }
@@ -156,14 +159,14 @@ enum SalesDayStatus {
 }
 
 model SalesDay {
-  id           Int            @id @default(autoincrement())
-  date         DateTime
-  locationId   Int?
-  notes        String?
-  status       SalesDayStatus @default(DRAFT)
-  createdById  Int?
-  createdAt    DateTime       @default(now())
-  closedAt     DateTime?
+  id          Int            @id @default(autoincrement())
+  date        DateTime
+  locationId  Int?
+  notes       String?
+  status      SalesDayStatus @default(DRAFT)
+  createdById Int?
+  createdAt   DateTime       @default(now())
+  closedAt    DateTime?
 
   location     SalesLocation? @relation(fields: [locationId], references: [id])
   createdBy    User?          @relation(fields: [createdById], references: [id])
@@ -182,9 +185,9 @@ model SaleLine {
   quantity     Int
   unitPriceArs Decimal @db.Decimal(12, 2)
 
-  salesDay  SalesDay         @relation(fields: [salesDayId], references: [id], onDelete: Cascade)
-  toy       Toy              @relation(fields: [toyId], references: [id])
-  variants  SaleLineVariant[]
+  salesDay SalesDay          @relation(fields: [salesDayId], references: [id], onDelete: Cascade)
+  toy      Toy               @relation(fields: [toyId], references: [id])
+  variants SaleLineVariant[]
 
   @@unique([salesDayId, toyId])
   @@index([salesDayId])
@@ -288,16 +291,16 @@ model Transaction {
 // -------------------- Pagos recurrentes --------------------
 
 model RecurringBill {
-  id          Int      @id @default(autoincrement())
-  name        String
-  amountArs   Decimal  @db.Decimal(12, 2)
+  id         Int       @id @default(autoincrement())
+  name       String
+  amountArs  Decimal   @db.Decimal(12, 2)
   /// Día del mes en que vence (1–31)
-  dueDay      Int
-  accountId   Int?
-  category    String?
-  active      Boolean  @default(true)
-  lastPaidAt  DateTime?
-  createdAt   DateTime @default(now())
+  dueDay     Int
+  accountId  Int?
+  category   String?
+  active     Boolean   @default(true)
+  lastPaidAt DateTime?
+  createdAt  DateTime  @default(now())
 
   account Account? @relation(fields: [accountId], references: [id])
 
@@ -321,9 +324,15 @@ model Printer {
   notes       String?
   createdAt   DateTime      @default(now())
 
+  /// Nombre de esta impresora en la planta (ej. "v400-1"), tal como lo usa la
+  /// Raspberry. Es el unico vinculo entre lo que mide la planta y el negocio;
+  /// null = esta impresora todavia no reporta.
+  fleetId String? @unique
+
   issues          Issue[]
   partMoves       PartMove[]
-  compatibleParts Part[]    @relation("PrinterParts")
+  printJobs       PrintJob[]
+  compatibleParts Part[]     @relation("PrinterParts")
 }
 
 model Part {
@@ -397,4 +406,98 @@ model IssuePart {
   part  Part  @relation(fields: [partId], references: [id])
 
   @@id([issueId, partId])
+}
+
+// ---------------------------------------------------------------------------
+// Planta: lo que la Raspberry mide de las impresoras.
+//
+// Regla que no se puede romper: el reporter y la app escriben campos DISTINTOS
+// del mismo PrintJob. El reporter reenvia los ultimos trabajos cada tanto (asi
+// se recuperan los que ocurrieron con el VPS caido), y ese reenvio jamas debe
+// pisar lo que confirmo una persona.
+// ---------------------------------------------------------------------------
+
+enum PrintJobStatus {
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  ERROR
+}
+
+/// Que paso con el stock de esta impresion. Se fija UNA sola vez, cuando el
+/// trabajo llega a un estado final: COMPLETED -> PENDING (hay que confirmar),
+/// cualquier otro -> NOT_APPLICABLE (no se imprimio nada que sumar).
+enum StockStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  NOT_APPLICABLE
+}
+
+model PrintJob {
+  id Int @id @default(autoincrement())
+
+  // --- Lo escribe solo el reporter de la planta ---
+  printerId        Int
+  /// job_id de Moonraker. Estable mientras no se reflashee el Speeder Pad.
+  moonrakerJobId   String
+  startedAt        DateTime
+  endedAt          DateTime?
+  status           PrintJobStatus @default(IN_PROGRESS)
+  filename         String?
+  printDurationSec Int?
+  filamentUsedMm   Float?
+  filamentGrams    Float?
+  material         String?
+  /// Lo que vino del gcode y de Moonraker sin interpretar, por si despues hace
+  /// falta algo que hoy no se guarda en una columna.
+  meta             Json?
+
+  // --- Lo escribe solo la app (al confirmar desde Telegram o /produccion) ---
+  toyId         Int?
+  units         Int?
+  stockStatus   StockStatus?
+  stockAddedQty Int?
+  confirmedById Int?
+  confirmedAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  printer     Printer @relation(fields: [printerId], references: [id], onDelete: Cascade)
+  toy         Toy?    @relation(fields: [toyId], references: [id])
+  confirmedBy User?   @relation(fields: [confirmedById], references: [id])
+
+  /// Incluye startedAt a proposito: si alguna vez se reflashea un Pad, los
+  /// job_id vuelven a empezar y sin esto se pisarian trabajos viejos.
+  @@unique([printerId, moonrakerJobId, startedAt])
+  @@index([stockStatus, endedAt])
+  @@index([printerId, startedAt])
+}
+
+/// Ultimo estado en vivo de cada impresora, tal cual lo manda la planta cada
+/// 30 segundos. Una fila por impresora: no es historial, es "como esta ahora".
+model PrinterLiveState {
+  /// Mismo valor que Printer.fleetId. No es una clave foranea: la planta puede
+  /// reportar una impresora antes de que alguien la cargue en el sistema.
+  fleetId    String   @id
+  data       Json
+  /// Reloj de la Raspberry: sirve para descartar un envio viejo que llega tarde.
+  sentAt     DateTime
+  /// Reloj del servidor: es el que se usa para avisar "sin datos de la planta",
+  /// porque no depende de que la Raspberry tenga la hora bien puesta.
+  receivedAt DateTime @default(now())
+}
+
+/// "Este archivo imprime 4 de este juguete". Se guarda solo si la persona marca
+/// "recordar para este archivo" al confirmar, y evita volver a elegir a mano.
+model GcodeMapping {
+  id            Int      @id @default(autoincrement())
+  filename      String   @unique
+  toyId         Int
+  unitsPerPlate Int      @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  toy Toy @relation(fields: [toyId], references: [id], onDelete: Cascade)
 }
