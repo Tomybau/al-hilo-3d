@@ -46,10 +46,22 @@ export function translateStatus(raw: string): PrintJobStatus {
 /**
  * Que hacer con el stock cuando un trabajo llega a su estado final. Se decide
  * UNA sola vez; despues solo lo cambia una persona al confirmar o rechazar.
+ *
+ * `stockDesde` es la fecha en que la planta empezo a reportar. Las impresoras
+ * guardan cientos de trabajos viejos, y el reporter los manda en su primera
+ * sincronizacion: si esos pidieran confirmacion, alguien sumaria de nuevo un
+ * stock que ya conto a mano hace semanas. Por eso se guardan para el historial
+ * y las metricas, pero no preguntan nada.
  */
-export function initialStockStatus(status: PrintJobStatus): StockStatus | null {
+export function initialStockStatus(
+  status: PrintJobStatus,
+  endedAt?: Date | null,
+  stockDesde?: Date | null,
+): StockStatus | null {
   if (!isTerminal(status)) return null;
-  return status === "COMPLETED" ? "PENDING" : "NOT_APPLICABLE";
+  if (status !== "COMPLETED") return "NOT_APPLICABLE";
+  if (stockDesde && endedAt && endedAt < stockDesde) return "NOT_APPLICABLE";
+  return "PENDING";
 }
 
 /** Gramos a partir de los milimetros de filamento que informa Moonraker. */

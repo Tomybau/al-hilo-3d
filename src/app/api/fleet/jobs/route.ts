@@ -12,6 +12,29 @@ import { initialStockStatus, isTerminal, translateStatus } from "@/server/fleet/
 
 export const dynamic = "force-dynamic";
 
+/** Cuando empezo a reportar la planta. Ver `initialStockStatus`. */
+const CLAVE_CORTE = "planta_stock_desde";
+
+/**
+ * Lee la fecha de puesta en marcha, y la fija la primera vez que la planta
+ * reporta. Que se fije sola es a proposito: no hay un paso manual que alguien
+ * pueda olvidarse, y el momento correcto es exactamente ese.
+ */
+async function corteDeStock(): Promise<Date> {
+  const guardado = await prisma.setting.findUnique({ where: { key: CLAVE_CORTE } });
+  if (guardado) return new Date(guardado.value);
+
+  const ahora = new Date();
+  try {
+    await prisma.setting.create({ data: { key: CLAVE_CORTE, value: ahora.toISOString() } });
+    return ahora;
+  } catch {
+    // Otra peticion simultanea lo creo primero; vale la suya.
+    const otra = await prisma.setting.findUnique({ where: { key: CLAVE_CORTE } });
+    return otra ? new Date(otra.value) : ahora;
+  }
+}
+
 const jobSchema = z.object({
   fleetId: z.string().trim().min(1).max(64),
   moonrakerJobId: z.string().trim().min(1).max(64),
@@ -48,6 +71,8 @@ export async function POST(req: Request) {
     select: { id: true, fleetId: true },
   });
   const byFleetId = new Map(printers.map((p) => [p.fleetId as string, p.id]));
+
+  const stockDesde = await corteDeStock();
 
   let creados = 0;
   let actualizados = 0;
@@ -96,7 +121,7 @@ export async function POST(req: Request) {
             moonrakerJobId: job.moonrakerJobId,
             startedAt: job.startedAt,
             ...datosDelReporter,
-            stockStatus: initialStockStatus(status),
+            stockStatus: initialStockStatus(status, job.endedAt ?? null, stockDesde),
           },
         });
         creados++;
@@ -122,7 +147,9 @@ export async function POST(req: Request) {
         ...datosDelReporter,
         // El estado del stock se fija una sola vez, al terminar. Si por algun
         // motivo ya tenia uno, se respeta.
-        ...(existente.stockStatus === null ? { stockStatus: initialStockStatus(status) } : {}),
+        ...(existente.stockStatus === null
+          ? { stockStatus: initialStockStatus(status, job.endedAt ?? null, stockDesde) }
+          : {}),
       },
     });
     actualizados++;

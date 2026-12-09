@@ -74,3 +74,35 @@ describe("gramos a partir de los milimetros de filamento", () => {
     expect(gramsFromMm(1000, 2.85, 1.24)).toBeGreaterThan(gramsFromMm(1000, 1.75, 1.24));
   });
 });
+
+describe("corte de stock por fecha de puesta en marcha", () => {
+  const DESDE = new Date("2026-12-09T20:00:00Z");
+
+  it("un trabajo anterior a la puesta en marcha no pide confirmacion", () => {
+    // La impresora guarda cientos de trabajos viejos. Si pidieran confirmacion,
+    // alguien sumaria de nuevo un stock que ya conto a mano hace semanas.
+    const viejo = new Date("2026-11-26T15:18:00Z");
+    expect(initialStockStatus("COMPLETED", viejo, DESDE)).toBe("NOT_APPLICABLE");
+  });
+
+  it("un trabajo posterior si la pide", () => {
+    const nuevo = new Date("2026-12-10T10:00:00Z");
+    expect(initialStockStatus("COMPLETED", nuevo, DESDE)).toBe("PENDING");
+  });
+
+  it("sin corte definido se comporta como antes", () => {
+    const viejo = new Date("2026-11-26T15:18:00Z");
+    expect(initialStockStatus("COMPLETED", viejo, null)).toBe("PENDING");
+    expect(initialStockStatus("COMPLETED")).toBe("PENDING");
+  });
+
+  it("el corte no convierte un fracaso en algo confirmable", () => {
+    const nuevo = new Date("2026-12-10T10:00:00Z");
+    expect(initialStockStatus("CANCELLED", nuevo, DESDE)).toBe("NOT_APPLICABLE");
+    expect(initialStockStatus("ERROR", nuevo, DESDE)).toBe("NOT_APPLICABLE");
+  });
+
+  it("un trabajo en curso sigue sin decidirse", () => {
+    expect(initialStockStatus("IN_PROGRESS", null, DESDE)).toBeNull();
+  });
+});
